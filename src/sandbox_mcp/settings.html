@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sandbox settings</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-primary, Canvas);
+    --bg-2: var(--color-background-secondary, color-mix(in srgb, CanvasText 5%, Canvas));
+    --text: var(--color-text-primary, CanvasText);
+    --muted: var(--color-text-secondary, color-mix(in srgb, CanvasText 60%, Canvas));
+    --border: var(--color-border-primary, color-mix(in srgb, CanvasText 20%, Canvas));
+    --danger: var(--color-text-danger, #d32f2f);
+    --radius: var(--border-radius-md, 6px);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px 14px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 var(--font-sans, system-ui, sans-serif);
+  }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  h2 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .muted { color: var(--muted); }
+  input, select, button {
+    font: inherit;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 7px 10px;
+  }
+  input { width: 100%; }
+  input[type="checkbox"] { width: auto; }
+  button { cursor: pointer; background: var(--bg-2); white-space: nowrap; }
+  button:disabled { cursor: default; opacity: 0.5; }
+  .field { display: flex; flex-direction: column; gap: 2px; }
+  .field small { font-size: 12px; color: var(--danger); }
+  .field small:empty { display: none; }
+  input:focus-visible { outline: none; border-color: var(--text); }
+  .invalid input, .invalid input:focus-visible {
+    border-bottom: 2px solid var(--danger);
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  #mounts { display: grid; gap: 8px; margin-bottom: 8px; }
+  #mounts:empty { display: none; }
+  .mount { display: grid; grid-template-columns: 1fr 1.2fr auto auto; gap: 6px; align-items: start; }
+  .mount label { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-top: 8px; }
+  .actions { display: flex; gap: 6px; align-items: start; }
+  dialog {
+    width: 20em;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+  dialog form { display: flex; flex-direction: column; gap: 12px; }
+  .dialog-buttons { display: flex; justify-content: end; gap: 6px; }
+  .limits { display: grid; grid-template-columns: auto 16em; gap: 8px 12px; align-items: start; width: max-content; }
+  .limits > label { padding-top: 8px; }
+  footer { margin-top: 16px; }
+  .error { color: var(--danger); }
+</style>
+</head>
+<body>
+<h1>Sandbox for this chat</h1>
+
+<h2>Mounts</h2>
+<div id="mounts"></div>
+<div class="actions">
+  <button id="add" type="button">+ Add mount</button>
+  <button id="new-volume" type="button">+ New volume</button>
+</div>
+
+<dialog id="new-volume-dialog">
+  <form method="dialog">
+    <h1>New volume</h1>
+    <div class="field" id="volume-field">
+      <input id="volume-name" placeholder="Name" aria-label="Volume name" autocomplete="off">
+      <small></small>
+    </div>
+    <div class="dialog-buttons">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="submit" id="create" disabled>Create</button>
+    </div>
+  </form>
+</dialog>
+
+<h2>Limits</h2>
+<div class="limits">
+  <label for="cpus">CPUs</label>
+  <div class="field"><input id="cpus" inputmode="decimal" autocomplete="off"><small></small></div>
+  <label for="memory">Memory</label>
+  <div class="field"><input id="memory" autocomplete="off"><small></small></div>
+</div>
+
+<footer>
+  <button id="save" type="button" disabled>Save</button>
+</footer>
+<p id="error" class="error" hidden></p>
+<p id="saved" class="muted" hidden>Saved.</p>
+
+<!-- EXT_APPS -->
+<script type="module">
+const { App, applyDocumentTheme, applyHostStyleVariables } = globalThis.ExtApps;
+const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/;
+const MEMORY = /^(\d+(?:\.\d+)?)\s*(m|mb|mib|g|gb|gib)$/i;
+const $ = (id) => document.getElementById(id);
+
+let saved = null;
+let draft = null;
+let inputs = null;
+
+function mark(field, message) {
+  field.classList.toggle("invalid", Boolean(message));
+  field.querySelector("small").textContent = message ?? "";
+  return !message;
+}
+
+function formatMemory(mib) {
+  return mib % 1024 === 0 ? `${mib / 1024}G` : `${mib}M`;
+}
+
+function parseMemory(text) {
+  const match = MEMORY.exec(text.trim());
+  if (!match) return null;
+  const value = Number(match[1]) * (match[2][0].toLowerCase() === "g" ? 1024 : 1);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function parseLimits() {
+  const cpus = Number(inputs.cpus.value);
+  return {
+    cpus: inputs.cpus.value.trim() && cpus > 0 ? cpus : null,
+    memory_mib: parseMemory(inputs.memory.value),
+  };
+}
+
+function pathError(path, index) {
+  if (!path) return "Required";
+  if (!path.startsWith("/")) return "Must start with /";
+  if (path === "/") return "Cannot be /";
+  if (path.endsWith("/") || path.split("/").slice(1).some((part) => ["", ".", ".."].includes(part))) {
+    return "Not a normalized path";
+  }
+  if (path === "/work" || path.startsWith("/work/")) return "/work is the chat's own folder";
+  if (draft.mounts.some((other, i) => i !== index && other.path === path)) return "Used by another mount";
+  return null;
+}
+
+function render() {
+  $("add").disabled = saved.volumes.length === 0;
+  $("mounts").replaceChildren(...draft.mounts.map(mountRow));
+  update();
+}
+
+function mountRow(mount, index) {
+  const row = document.createElement("div");
+  row.className = "mount";
+
+  const volume = document.createElement("select");
+  const names = saved.volumes.includes(mount.volume) ? saved.volumes : [mount.volume, ...saved.volumes];
+  volume.append(...names.map((name) => new Option(name, name, false, name === mount.volume)));
+
+  const path = document.createElement("input");
+  path.value = mount.path;
+  path.setAttribute("aria-label", "Path in the sandbox");
+  path.oninput = () => { mount.path = path.value; mount.pathEdited = true; update(); };
+  volume.onchange = () => {
+    mount.volume = volume.value;
+    if (!mount.pathEdited) path.value = mount.path = `/mnt/${volume.value}`;
+    update();
+  };
+  const pathField = document.createElement("div");
+  pathField.className = "field";
+  pathField.append(path, document.createElement("small"));
+
+  const readonly = document.createElement("input");
+  readonly.type = "checkbox";
+  readonly.checked = mount.readonly;
+  readonly.onchange = () => { mount.readonly = readonly.checked; update(); };
+  const label = document.createElement("label");
+  label.append(readonly, "Read-only");
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove";
+  remove.onclick = () => { draft.mounts.splice(index, 1); render(); };
+
+  row.append(volume, pathField, label, remove);
+  return row;
+}
+
+function update() {
+  let valid = true;
+  document.querySelectorAll(".mount").forEach((row, index) => {
+    valid = mark(row.querySelector(".field"), pathError(draft.mounts[index].path, index)) && valid;
+  });
+
+  const limits = parseLimits();
+  valid = mark(inputs.cpus.parentElement, limits.cpus ? null : "A number above 0") && valid;
+  valid = mark(inputs.memory.parentElement, limits.memory_mib ? null : "Like 512M or 2G") && valid;
+  draft.limits = limits;
+
+  const changed = JSON.stringify(payload(draft)) !== JSON.stringify(payload(saved));
+  $("save").disabled = !valid || !changed;
+  $("saved").hidden = true;
+}
+
+function payload(state) {
+  return {
+    mounts: state.mounts.map(({ volume, path, readonly }) => ({ volume, path, readonly })),
+    limits: state.limits,
+  };
+}
+
+function show(state) {
+  saved = state;
+  draft = structuredClone(payload(state));
+  inputs.cpus.value = state.limits.cpus;
+  inputs.memory.value = formatMemory(state.limits.memory_mib);
+  render();
+}
+
+function describe(state) {
+  const mounts = state.mounts.length
+    ? state.mounts.map((m) => `${m.volume} at ${m.path} (${m.readonly ? "read-only" : "read-write"})`).join(", ")
+    : "no mounts";
+  return `Sandbox settings changed by the user: ${mounts}; ${formatMemory(state.limits.memory_mib)} memory.`;
+}
+
+function applyContext(context) {
+  if (context?.theme) applyDocumentTheme(context.theme);
+  if (context?.styles?.variables) applyHostStyleVariables(context.styles.variables);
+}
+
+function failure(result) {
+  return new Error(result.content?.[0]?.text?.replace(/^Error executing tool \w+: /, "") ?? "Request failed.");
+}
+
+inputs = { cpus: $("cpus"), memory: $("memory") };
+for (const input of Object.values(inputs)) input.oninput = update;
+
+const app = new App({ name: "sandbox-settings", version: "1.0.0" });
+app.ontoolresult = ({ structuredContent }) => { if (structuredContent) show(structuredContent); };
+app.onhostcontextchanged = applyContext;
+
+$("add").onclick = () => {
+  const volume = saved.volumes.find((name) => !draft.mounts.some((m) => m.volume === name)) ?? saved.volumes[0];
+  draft.mounts.push({ volume, path: `/mnt/${volume}`, readonly: true });
+  render();
+};
+
+$("new-volume").onclick = () => {
+  $("volume-name").value = "";
+  mark($("volume-field"), null);
+  $("create").disabled = true;
+  $("new-volume-dialog").showModal();
+};
+$("cancel").onclick = () => $("new-volume-dialog").close();
+
+$("volume-name").oninput = () => {
+  const name = $("volume-name").value;
+  let message = null;
+  if (name && !VOLUME_NAME.test(name)) message = "Letters, digits, _ . - (2+)";
+  else if (saved.volumes.includes(name)) message = "You already have this volume";
+  mark($("volume-field"), message);
+  $("create").disabled = !name || Boolean(message);
+};
+
+$("create").onclick = async (event) => {
+  event.preventDefault();
+  $("create").disabled = true;
+  try {
+    const result = await app.callServerTool({ name: "create_volume", arguments: { name: $("volume-name").value } });
+    if (result.isError) throw failure(result);
+    const name = $("volume-name").value;
+    saved.volumes = result.structuredContent.volumes;
+    draft.mounts.push({ volume: name, path: `/mnt/${name}`, readonly: false });
+    $("new-volume-dialog").close();
+    render();
+  } catch (error) {
+    mark($("volume-field"), error.message);
+  }
+};
+
+$("save").onclick = async () => {
+  $("save").disabled = true;
+  $("error").hidden = true;
+  try {
+    const result = await app.callServerTool({ name: "configure_sandbox", arguments: payload(draft) });
+    if (result.isError) throw failure(result);
+    show(result.structuredContent);
+    $("saved").hidden = false;
+    await app.updateModelContext({ content: [{ type: "text", text: describe(saved) }] });
+  } catch (error) {
+    $("error").textContent = error.message;
+    $("error").hidden = false;
+    update();
+  }
+};
+
+await app.connect();
+applyContext(app.getHostContext());
+</script>
+</body>
+</html>
