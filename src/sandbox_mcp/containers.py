@@ -117,6 +117,9 @@ class Sandboxes:
             )
         await asyncio.to_thread(self._create_volume, user, name)
 
+    async def delete_volume(self, user: str, name: str) -> None:
+        await asyncio.to_thread(self._delete_volume, user, name)
+
     async def run(
         self, user: str, chat: str, command: str, image: str | None, timeout_s: int
     ) -> str:
@@ -323,6 +326,16 @@ class Sandboxes:
             raise SandboxError(f"volume {name!r} already exists")
         except docker.errors.NotFound:
             self._client.volumes.create(name, labels={USER_LABEL: user})
+
+    def _delete_volume(self, user: str, name: str) -> None:
+        if name not in self._user_volumes(user):
+            raise SandboxError(f"volume {name!r} is not labeled {USER_LABEL}={user}")
+        if self._client.containers.list(all=True, filters={"volume": name}):
+            raise SandboxError(f"volume {name!r} is mounted by a sandbox")
+        try:
+            self._client.volumes.get(name).remove()
+        except docker.errors.APIError as error:
+            raise SandboxError(f"cannot delete volume {name!r}: {error.explanation}") from None
 
     def _check_limits(self, limits: Limits) -> None:
         if limits.cpus <= 0 or limits.memory_mib <= 0:

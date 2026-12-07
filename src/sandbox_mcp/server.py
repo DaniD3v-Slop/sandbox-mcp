@@ -43,6 +43,15 @@ def build(sandboxes: Sandboxes) -> MCPServer:
             raise ToolError(str(error)) from None
         return await page_result(user, await sandboxes.settings(user, chat))
 
+    @apps.tool(resource_uri=SETTINGS_URI, visibility=["app"])
+    async def delete_volume(ctx: Context, name: str) -> CallToolResult:
+        user, chat = identity(ctx)
+        try:
+            await sandboxes.delete_volume(user, name)
+        except SandboxError as error:
+            raise ToolError(str(error)) from None
+        return await page_result(user, await sandboxes.settings(user, chat))
+
     async def page_result(user: str, settings: Settings) -> CallToolResult:
         state = {
             "user": user,

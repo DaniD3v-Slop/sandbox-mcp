@@ -52,9 +52,18 @@
   #mounts:empty { display: none; }
   .mount { display: grid; grid-template-columns: 1fr 1.2fr auto auto; gap: 6px; align-items: start; }
   .mount label { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-top: 8px; }
+  #volumes { display: grid; gap: 2px; }
+  #volumes:empty { display: none; }
+  .volume { display: flex; align-items: center; gap: 6px; }
+  .volume button { padding: 4px 10px; }
+  .volume .pick { flex: 1; text-align: left; background: none; border-color: transparent; }
+  .volume .pick:hover { background: var(--bg-2); }
+  .pick-volume { text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .volume .confirm { color: var(--danger); border-color: var(--danger); }
+  .create { text-align: left; }
   .actions { display: flex; gap: 6px; align-items: start; }
   dialog {
-    width: 20em;
+    width: 26em;
     padding: 16px;
     background: var(--bg);
     color: var(--text);
@@ -62,8 +71,7 @@
     border-radius: var(--radius);
   }
   dialog::backdrop { background: rgb(0 0 0 / 0.4); }
-  dialog form { display: flex; flex-direction: column; gap: 12px; }
-  .dialog-buttons { display: flex; justify-content: end; gap: 6px; }
+  .dialog-body { display: flex; flex-direction: column; gap: 8px; }
   .limits { display: grid; grid-template-columns: auto 16em; gap: 8px 12px; align-items: start; width: max-content; }
   .limits > label { padding-top: 8px; }
   footer { margin-top: 16px; }
@@ -77,21 +85,16 @@
 <div id="mounts"></div>
 <div class="actions">
   <button id="add" type="button">+ Add mount</button>
-  <button id="new-volume" type="button">+ New volume</button>
 </div>
 
 <dialog id="new-volume-dialog">
-  <form method="dialog">
-    <h1>New volume</h1>
+  <div class="dialog-body">
     <div class="field" id="volume-field">
-      <input id="volume-name" placeholder="Name" aria-label="Volume name" autocomplete="off">
+      <input id="volume-name" placeholder="Find or create a volume" aria-label="Volume name" autocomplete="off">
       <small></small>
     </div>
-    <div class="dialog-buttons">
-      <button type="button" id="cancel">Cancel</button>
-      <button type="submit" id="create" disabled>Create</button>
-    </div>
-  </form>
+    <div id="volumes"></div>
+  </div>
 </dialog>
 
 <h2>Limits</h2>
@@ -157,28 +160,104 @@ function pathError(path, index) {
 }
 
 function render() {
-  $("add").disabled = saved.volumes.length === 0;
   $("mounts").replaceChildren(...draft.mounts.map(mountRow));
+  renderVolumes();
   update();
+}
+
+function renderVolumes() {
+  const name = $("volume-name").value.trim();
+  const query = name.toLowerCase();
+  const matches = saved.volumes.filter((v) => v.toLowerCase().includes(query)).slice(0, 5);
+  const rows = matches.map(volumeRow);
+  if (canCreate(name)) rows.unshift(createRow(name));
+  mark($("volume-field"), name && !VOLUME_NAME.test(name) ? "Letters, digits, _ . - (2+)" : null);
+  $("volumes").replaceChildren(...rows);
+}
+
+function canCreate(name) {
+  return VOLUME_NAME.test(name) && !saved.volumes.includes(name);
+}
+
+function createRow(name) {
+  const create = document.createElement("button");
+  create.type = "button";
+  create.className = "create";
+  create.textContent = `+ Create “${name}”`;
+  create.onclick = () => createVolume(name);
+  return create;
+}
+
+async function createVolume(name) {
+  try {
+    const result = await app.callServerTool({ name: "create_volume", arguments: { name } });
+    if (result.isError) throw failure(result);
+    saved.volumes = result.structuredContent.volumes;
+    choose(name, true);
+  } catch (error) {
+    mark($("volume-field"), error.message);
+  }
+}
+
+function volumeRow(name) {
+  const row = document.createElement("div");
+  row.className = "volume";
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Delete";
+  remove.disabled = draft.mounts.some((m) => m.volume === name);
+  if (remove.disabled) remove.title = "Remove its mount first";
+  remove.onblur = () => {
+    remove.classList.remove("confirm");
+    remove.textContent = "Delete";
+  };
+  remove.onclick = async () => {
+    if (!remove.classList.contains("confirm")) {
+      remove.classList.add("confirm");
+      remove.textContent = `Delete ${name}?`;
+      return;
+    }
+
+    remove.disabled = true;
+    try {
+      const result = await app.callServerTool({ name: "delete_volume", arguments: { name } });
+      if (result.isError) throw failure(result);
+      saved.volumes = result.structuredContent.volumes;
+      render();
+    } catch (error) {
+      mark($("volume-field"), error.message);
+      remove.disabled = false;
+    }
+  };
+
+  const pick = document.createElement("button");
+  pick.type = "button";
+  pick.className = "pick";
+  pick.textContent = name;
+  pick.onclick = () => choose(name, false);
+
+  row.append(pick, remove);
+  return row;
 }
 
 function mountRow(mount, index) {
   const row = document.createElement("div");
   row.className = "mount";
 
-  const volume = document.createElement("select");
-  const names = saved.volumes.includes(mount.volume) ? saved.volumes : [mount.volume, ...saved.volumes];
-  volume.append(...names.map((name) => new Option(name, name, false, name === mount.volume)));
+  const volume = document.createElement("button");
+  volume.type = "button";
+  volume.className = "pick-volume";
+  volume.textContent = `${mount.volume} ▾`;
 
   const path = document.createElement("input");
   path.value = mount.path;
   path.setAttribute("aria-label", "Path in the sandbox");
   path.oninput = () => { mount.path = path.value; mount.pathEdited = true; update(); };
-  volume.onchange = () => {
-    mount.volume = volume.value;
-    if (!mount.pathEdited) path.value = mount.path = `/mnt/${volume.value}`;
-    update();
-  };
+  volume.onclick = () => openPicker((name) => {
+    mount.volume = name;
+    if (!mount.pathEdited) mount.path = `/mnt/${name}`;
+  });
   const pathField = document.createElement("div");
   pathField.className = "field";
   pathField.append(path, document.createElement("small"));
@@ -253,43 +332,32 @@ const app = new App({ name: "sandbox-settings", version: "1.0.0" });
 app.ontoolresult = ({ structuredContent }) => { if (structuredContent) show(structuredContent); };
 app.onhostcontextchanged = applyContext;
 
-$("add").onclick = () => {
-  const volume = saved.volumes.find((name) => !draft.mounts.some((m) => m.volume === name)) ?? saved.volumes[0];
-  draft.mounts.push({ volume, path: `/mnt/${volume}`, readonly: true });
-  render();
-};
+// The picker calls back with the chosen volume; a volume created there starts read-write.
+let onPick = null;
 
-$("new-volume").onclick = () => {
+function openPicker(callback) {
+  onPick = callback;
   $("volume-name").value = "";
-  mark($("volume-field"), null);
-  $("create").disabled = true;
+  renderVolumes();
   $("new-volume-dialog").showModal();
-};
-$("cancel").onclick = () => $("new-volume-dialog").close();
+}
 
-$("volume-name").oninput = () => {
-  const name = $("volume-name").value;
-  let message = null;
-  if (name && !VOLUME_NAME.test(name)) message = "Letters, digits, _ . - (2+)";
-  else if (saved.volumes.includes(name)) message = "You already have this volume";
-  mark($("volume-field"), message);
-  $("create").disabled = !name || Boolean(message);
-};
+function choose(name, created) {
+  onPick(name, created);
+  $("new-volume-dialog").close();
+  render();
+}
 
-$("create").onclick = async (event) => {
-  event.preventDefault();
-  $("create").disabled = true;
-  try {
-    const result = await app.callServerTool({ name: "create_volume", arguments: { name: $("volume-name").value } });
-    if (result.isError) throw failure(result);
-    const name = $("volume-name").value;
-    saved.volumes = result.structuredContent.volumes;
-    draft.mounts.push({ volume: name, path: `/mnt/${name}`, readonly: false });
-    $("new-volume-dialog").close();
-    render();
-  } catch (error) {
-    mark($("volume-field"), error.message);
-  }
+$("add").onclick = () => openPicker((volume, created) => {
+  draft.mounts.push({ volume, path: `/mnt/${volume}`, readonly: !created });
+});
+$("new-volume-dialog").onclick = (event) => {
+  if (event.target === $("new-volume-dialog")) $("new-volume-dialog").close();
+};
+$("volume-name").oninput = renderVolumes;
+$("volume-name").onkeydown = (event) => {
+  const name = $("volume-name").value.trim();
+  if (event.key === "Enter" && canCreate(name)) createVolume(name);
 };
 
 $("save").onclick = async () => {
